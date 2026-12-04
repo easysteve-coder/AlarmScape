@@ -65,6 +65,7 @@ Manager::Manager()
 
     // Color pickers, not all spaces can be picked by users directed
     addPicker(hsl, Space::Type::HSL);
+    addPicker(rgb, Space::Type::RGB);
     addPicker(hsv, Space::Type::HSV);
     addPicker(cmyk, Space::Type::NONE);
     addPicker(hsluv, Space::Type::HSLUV);

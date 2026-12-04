@@ -173,10 +173,9 @@ ColorPickerPanelImpl::ColorPickerPanelImpl(Space::Type space, PlateType type, st
     _spaces.add_css_class("regular");
     _spaces.set_active_by_id(int(space));
     _spaces.signal_changed().connect([this](int id) {
-        auto type = static_cast<Space::Type>(id);
-        if (type != Space::Type::NONE) {
-            set_picker_type(type);
-            _color_space_changed.emit(type);
+        if (auto space = Manager::get().findById(id)) {
+            set_picker_type(space->getType());
+            _color_space_changed.emit(space->getType());
         }
     });
 

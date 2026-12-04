@@ -59,9 +59,10 @@ MultiMarkerColorPlate::MultiMarkerColorPlate(Colors::ColorSet const &colors)
 
     int index = 0;
     for (auto &picker : Colors::Manager::get().pickers()) {
-        auto space = manager->find(picker->getType());
-        _createSlidersForSpace(space, _specific_colors, index);
-        _addPageForSpace(space, index++);
+        if (auto space = manager->find(picker->getType())) {
+            _createSlidersForSpace(space, _specific_colors, index);
+            _addPageForSpace(space, index++);
+        }
     }
 
     _lightness_icon->set_from_icon_name(INKSCAPE_ICON("lightness"));

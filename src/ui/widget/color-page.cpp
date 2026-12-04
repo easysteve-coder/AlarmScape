@@ -31,6 +31,9 @@ ColorPage::ColorPage(std::shared_ptr<Space::AnySpace> space, std::shared_ptr<Col
     , _selected_colors(colors)
     , _specific_colors(std::make_shared<Colors::ColorSet>(_space, colors->getAlphaConstraint().value_or(true)))
 {
+    assert(_space);
+    assert(_space->getType() != Colors::Space::Type::Alpha);
+
     set_name("ColorPage");
     append(_expander);
     _expander.set_label(_("Color wheel"));
@@ -94,7 +97,12 @@ ColorPage::ColorPage(std::shared_ptr<Space::AnySpace> space, std::shared_ptr<Col
     }
 
     // Color wheel
-    auto wheel_type = Colors::Manager::get().findPicker(_space->getType())->getWheelType();
+    Colors::Space::Type wheel_type;
+    if (auto picker = Colors::Manager::get().findPicker(_space->getType())) {
+        wheel_type = picker->getWheelType();
+    } else {
+        std::cerr << "Couldn't get color picker for color space '" << _space->getName() << "'\n";
+    }
 
     // there are only a few types of color wheel supported:
     if (can_create_color_wheel(wheel_type)) {
