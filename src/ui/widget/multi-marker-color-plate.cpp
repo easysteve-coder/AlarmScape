@@ -139,7 +139,6 @@ MultiMarkerColorPlate::MultiMarkerColorPlate(Colors::ColorSet const &colors)
     _saturation_box->append(*_saturation_icon);
     _saturation_box->append(_saturation_bar);
 
-    _spaces_stack->set_visible_child("RGB");
 
     append(*box);
     append(*_color_wheel);
