@@ -22,6 +22,8 @@
 #include <glibmm/value.h>
 #include <gdkmm/contentprovider.h>
 
+#include <new>
+
 namespace Inkscape::Util::GlibValue {
 
 /// Returns the type used for storing an object of type T inside a value.

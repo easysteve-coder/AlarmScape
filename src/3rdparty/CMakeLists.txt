@@ -83,6 +83,7 @@ if(WITH_CAPYPDF AND WITH_INTERNAL_CAPYPDF)
             capypdf/include # for capypdf.hpp
             ${CMAKE_CURRENT_BINARY_DIR} # for generated capypdf.h
     )
+    target_compile_options(capypdf_LIB PRIVATE -include cstdlib)
 
     add_library(Inkscape::CapyPDF ALIAS capypdf_LIB)
 endif()
