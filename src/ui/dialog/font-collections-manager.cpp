@@ -49,7 +49,7 @@ FontCollectionsManager::FontCollectionsManager()
 
     // Set the button images.
     _create_button.set_image_from_icon_name(INKSCAPE_ICON("list-add"));
-    _edit_button.set_image_from_icon_name(INKSCAPE_ICON("document-edit"));
+    _edit_button.set_image_from_icon_name(INKSCAPE_ICON("edit"));
     _delete_button.set_image_from_icon_name(INKSCAPE_ICON("edit-delete"));
 
     change_font_count_label();
