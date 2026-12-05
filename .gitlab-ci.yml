@@ -219,21 +219,28 @@ inkscape:macos:
     ICW_NAME: ink$ICW_VERSION
     ICW_RELEASE_URL: $CI_API_V4_URL/projects/46863172/packages/generic/windows/r$ICW_VERSION/${ICW_NAME}_$MSYSTEM.wim
   before_script:
-    # disable Defender to speed up the build (up to 10%)
-    - |
-      try {
-        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-        Start-Sleep 5
-      } catch { "### WARNING disabling Defender failed: $_" }
     # determine drive letter
     - $drive = (Split-Path "${Env:CI_PROJECT_DIR}" -Qualifier)
-    # download and mount image
+    # where to keep the image: persistent location if provided, build drive otherwise
+    - $wim_dir = if (${Env:ICW_WIM_DIR}) { "${Env:ICW_WIM_DIR}" } else { "$drive" }
+    - $wim = "${wim_dir}/${Env:ICW_NAME}_${Env:MSYSTEM}.wim"
+    # download image (if not already present)
     - |
-      if (-not (Test-Path -Path "$drive/${Env:ICW_NAME}/usr/bin/bash.exe")) {
-        (New-Object System.Net.WebClient).DownloadFile("${Env:ICW_RELEASE_URL}", "${drive}/${Env:ICW_NAME}_${Env:MSYSTEM}.wim")
-        md "${drive}/${Env:ICW_NAME}"
-        dism /Mount-Wim /MountDir:"${drive}/${Env:ICW_NAME}" /wimfile:"${drive}/${Env:ICW_NAME}_${Env:MSYSTEM}.wim" /Index:1 /ReadOnly /Optimize
+      if (-not (Test-Path -Path "$wim")) {
+        # download to a temporary name first so an aborted download is not reused
+        (New-Object System.Net.WebClient).DownloadFile("${Env:ICW_RELEASE_URL}", "${wim}.part")
+        Move-Item -Path "${wim}.part" -Destination "$wim" -Force
       }
+    # mount image
+    - md "${drive}/${Env:ICW_NAME}"
+    - dism /Mount-Wim /MountDir:"${drive}/${Env:ICW_NAME}" /wimfile:"$wim" /Index:1 /ReadOnly
+  # If we ever have an after_script that reads from the mounted image, it needs to be remounted
+  # because a closing session kills `wimserv.exe`.
+  # after_script:
+  #   - |
+  #     $mnt = "$drive/${Env:ICW_NAME}"
+  #     $img = Get-WindowsImage -Mounted | Where-Object { $_.Path -eq (Resolve-Path $mnt).Path }
+  #     if ($img -and $img.MountStatus -ne 'Ok') { dism /Remount-Image /MountDir:$mnt }
   artifacts:
     paths:
       - build/inkscape*.${DIST}
@@ -258,17 +265,14 @@ inkscape:windows:7z:
     - if: $CI_PROJECT_NAMESPACE == "dehesselle"
   variables:
     CCACHE_DIR: R:/ccache
-    CCACHE_MAXSIZE: "1G"
+    CCACHE_REMOTE_ONLY: "true"
+    CCACHE_REMOTE_STORAGE: "file:///P:/ccache"
     DIST: 7z
+    ICW_WIM_DIR: P:/wim
   script:
     - *windows_build_script
     # run dependency checker only on custom runner due to dcomp.dll availability
     - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc 'python3 $CI_PROJECT_DIR/buildtools/msys2checkdeps.py check $CI_PROJECT_DIR/inkscape -w $CI_PROJECT_DIR/inkscape/bin'
-  # we have enough resources so we can skip the cleanup
-  # after_script:
-  #   - |
-  #     dism /Unmount-Wim /MountDir:"${drive}/${Env:ICW_NAME}" /discard
-  #     rd "${drive}/${Env:ICW_NAME}"
 
 
 inkscape:windows:
@@ -307,6 +311,13 @@ inkscape:windows:
     #                 --- -----------------------------------------------
     #                 120 minutes runner timeout
     - Start-Job -ScriptBlock{sleep 6000; taskkill /t /F /IM "ninja.exe"}
+    # disable Defender to speed up the build (up to 10%)
+    - |
+      try {
+        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+        Start-Sleep 5
+      } catch { "### WARNING disabling Defender failed: $_" }
+    # run the actual build
     - *windows_build_script
 
 
