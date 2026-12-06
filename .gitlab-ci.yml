@@ -211,19 +211,22 @@ inkscape:macos:
 .windows:
   stage: build
   variables:
+    # msys settings
     CHERE_INVOKING: "yes"
     MSYSTEM: UCRT64
+    # ccache settings
     CCACHE_BASEDIR: $CI_PROJECT_DIR/src
-    # ICW = inkscape-ci-windows, https://gitlab.com/inkscape/infra/inkscape-ci-windows
-    ICW_VERSION: 196
+    # ICW settings (https://gitlab.com/inkscape/infra/inkscape-ci-windows)
     ICW_NAME: ink$ICW_VERSION
     ICW_RELEASE_URL: $CI_API_V4_URL/projects/46863172/packages/generic/windows/r$ICW_VERSION/${ICW_NAME}_$MSYSTEM.wim
+    ICW_VERSION: 196
   before_script:
     # determine drive letter
     - $drive = (Split-Path "${Env:CI_PROJECT_DIR}" -Qualifier)
     # where to keep the image: persistent location if provided, build drive otherwise
-    - $wim_dir = if (${Env:ICW_WIM_DIR}) { "${Env:ICW_WIM_DIR}" } else { "$drive" }
-    - $wim = "${wim_dir}/${Env:ICW_NAME}_${Env:MSYSTEM}.wim"
+    - |
+      $wim_dir = if (${Env:ICW_WIM_DIR}) { "${Env:ICW_WIM_DIR}" } else { "$drive" }
+      $wim = "${wim_dir}/${Env:ICW_NAME}_${Env:MSYSTEM}.wim"
     # download image (if not already present)
     - |
       if (-not (Test-Path -Path "$wim")) {
@@ -233,7 +236,8 @@ inkscape:macos:
       }
     # mount image
     - md "${drive}/${Env:ICW_NAME}"
-    - dism /Mount-Wim /MountDir:"${drive}/${Env:ICW_NAME}" /wimfile:"$wim" /Index:1 /ReadOnly
+    - dism /Mount-Wim /MountDir:"${drive}/${Env:ICW_NAME}" /wimfile:"$wim" /Index:1
+  # This is documentation only for now, but it's more valuable to have it here than in some readme:
   # If we ever have an after_script that reads from the mounted image, it needs to be remounted
   # because a closing session kills `wimserv.exe`.
   # after_script:
@@ -246,79 +250,42 @@ inkscape:macos:
       - build/inkscape*.${DIST}
 
 
-.windows_build_script: &windows_build_script
-  # configure
-  - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc 'cmake -B build -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_INSTALL_PREFIX=$CI_PROJECT_DIR/inkscape'
-  # make + make install
-  - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc "ninja -C build install"
-  # create distributable
-  - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc "ninja -C build dist-win-${DIST}"
-
-
-inkscape:windows:7z:
-  extends: .windows
-  tags:
-    - windows
-  rules:
-    - *do_not_run_for_schedules
-    - if: $CI_PROJECT_NAMESPACE == "inkscape"
-    - if: $CI_PROJECT_NAMESPACE == "dehesselle"
-  variables:
-    CCACHE_DIR: R:/ccache
-    CCACHE_REMOTE_ONLY: "true"
-    CCACHE_REMOTE_STORAGE: "file:///P:/ccache"
-    DIST: 7z
-    ICW_WIM_DIR: P:/wim
-  script:
-    - *windows_build_script
-    # run dependency checker only on custom runner due to dcomp.dll availability
-    - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc 'python3 $CI_PROJECT_DIR/buildtools/msys2checkdeps.py check $CI_PROJECT_DIR/inkscape -w $CI_PROJECT_DIR/inkscape/bin'
-
-
 inkscape:windows:
   extends: .windows
   tags:
-    - saas-windows-medium-amd64
-  timeout: 2h  # this is imposed by the runner
-  retry: 2
+    - windows
+  image: wincirunner2
   parallel:
     matrix:
       - DIST: [ "7z", "exe", "msi" ]
   rules:
     - *do_not_run_for_schedules
-    - if: $DIST == "7z" && $CI_PROJECT_NAMESPACE == "inkscape"
-      when: never
-    - if: $DIST != "7z"
-      when: manual
-      allow_failure: true
-    - *run_otherwise
+    - if: $CI_PROJECT_NAMESPACE == "inkscape"
+    - if: $CI_PROJECT_NAMESPACE == "dehesselle"
   cache:
     - key: ccache-windows
       paths:
         - ccache
-      when: always
   variables:
-    CCACHE_COMPILERCHECK: content
     CCACHE_DIR: $CI_PROJECT_DIR/ccache
     CCACHE_MAXSIZE: "200M"
   script:
-    # If we are building the MSI package, install extra build dependencies
-    - if (${Env:DIST} -eq "msi") { . "${Env:CI_PROJECT_DIR}\buildtools\windows-deps-install-wix4.ps1" }
-    # Kill the job before hitting runner's timeout. This way we can preserve the cache so the next retry
-    # will be able to advance the build further and eventually finish (after up to two retries, 3 jobs in total).
-    # Calculation is: 100 minutes build (6000 seconds, see 'sleep' below)
-    #                  20 minutes for pre- and post-flight, buffer
-    #                 --- -----------------------------------------------
-    #                 120 minutes runner timeout
-    - Start-Job -ScriptBlock{sleep 6000; taskkill /t /F /IM "ninja.exe"}
-    # disable Defender to speed up the build (up to 10%)
+    # If we are building the MSI package, install https://github.com/wixtoolset
     - |
-      try {
-        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-        Start-Sleep 5
-      } catch { "### WARNING disabling Defender failed: $_" }
-    # run the actual build
-    - *windows_build_script
+      if (${Env:DIST} -eq "msi") {
+        $WIX_DIR = "${drive}/${Env:ICW_NAME}/usr/local/bin"
+        $Env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+        dotnet tool install wix --version 4.0.4 --tool-path "$WIX_DIR"
+        & "$WIX_DIR/wix" extension add --global WixToolset.UI.wixext/4.0.4
+      }
+    # configure
+    - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc 'cmake -B build -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_INSTALL_PREFIX=$CI_PROJECT_DIR/inkscape'
+    # make + make install
+    - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc "ninja -C build install"
+    # create distributable
+    - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc "ninja -C build dist-win-${DIST}"
+    # run dependency checker
+    - . "${drive}/${Env:ICW_NAME}/usr/bin/bash.exe" -lc 'python3 $CI_PROJECT_DIR/buildtools/msys2checkdeps.py check $CI_PROJECT_DIR/inkscape -w $CI_PROJECT_DIR/inkscape/bin'
 
 
 inkscape:android:
