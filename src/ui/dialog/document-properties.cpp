@@ -26,6 +26,8 @@
 #include <gtkmm/dialog.h>
 #include <gtkmm/liststore.h>
 #include <gtkmm/spinbutton.h>
+#include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/eventcontrollermotion.h>
 
 #include "colors/cms/profile.h"
 #include "colors/document-cms.h"
@@ -695,7 +697,8 @@ struct static_caster { To * operator () (From * value) const { return static_cas
 
 void DocumentProperties::populate_linked_profiles_box()
 {
-    _LinkedProfilesListStore->clear();
+    _LinkedProfileModel->remove_all();
+    std::vector<Glib::RefPtr<LinkedProfileItem>> items;
     if (auto document = getDocument()) {
         std::vector<SPObject *> current = document->getResourceList( "iccprofile" );
 
@@ -705,41 +708,112 @@ void DocumentProperties::populate_linked_profiles_box()
                        std::inserter(_current, _current.begin()),
                        static_caster<SPObject, Inkscape::ColorProfile>());
 
+        auto space = document->getDocumentCMS().getDocumentColorSpace();
+        std::string current_space = space ? space->getName() : "sRGB";
         for (auto const &profile: _current) {
-            Gtk::TreeModel::Row row = *(_LinkedProfilesListStore->append());
-            row[_LinkedProfilesListColumns.nameColumn] = profile->getName();
+            auto name = profile->getName();
+            auto data_source = get_data_source(profile);
+            items.push_back(LinkedProfileItem::create(name,data_source , name == current_space));
         }
+        _LinkedProfileModel->splice(0,0,items);
     }
 }
 
-void DocumentProperties::onColorProfileSelectRow()
+Glib::ustring DocumentProperties::get_data_source(Inkscape::ColorProfile *const &profile) {
+
+    if (!profile->getLocalProfileId().empty())
+        return _("System ID");
+    
+    if (auto uri = profile->getUri()) {
+    auto scheme = uri->getScheme();
+    if (scheme && g_ascii_strcasecmp(scheme, "data") == 0)
+        return _("Embedded");
+    return _("File");
+    }
+    return {};
+}
+
+std::pair<guint,Glib::RefPtr<DocumentProperties::LinkedProfileItem>> DocumentProperties::get_def_list_item()
 {
-    Glib::RefPtr<Gtk::TreeSelection> sel = _LinkedProfilesList.get_selection();
-    if (sel) {
-        _unlink_btn.set_sensitive(sel->count_selected_rows () > 0);
+     for (auto i =0; i< _LinkedProfileModel->get_n_items();i++){
+            auto item = _LinkedProfileModel->get_item(i);
+            if(!item){ 
+                continue;
+            }
+            auto LPitem = std::dynamic_pointer_cast<LinkedProfileItem>(item);
+            if(!LPitem) {
+                continue;
+            }
+            if(LPitem->is_default){
+                return {i,LPitem};
+            }
+        }
+        return {GTK_INVALID_LIST_POSITION, nullptr};
+}
+void DocumentProperties::confirmation_dialog(bool is_reset, Glib::RefPtr<LinkedProfileItem> item,
+                                             Gtk::Button *is_default_button) {
+    std::string header = is_reset ? _("Reset Document Color Space to sRGB ?"): _("Change document color space?");
+    std::string reset_convert = is_reset ? _("Reset") : _("Convert");
+    auto dialog = Gtk::AlertDialog::create(header);
+    dialog->set_detail(_("All colors in the document will be converted. "
+                         "Some conversions can't be undone exactly."));
+    dialog->set_buttons({_("Cancel"), reset_convert});
+    dialog->set_cancel_button(0);
+    dialog->set_default_button(1);
+
+    auto window = dynamic_cast<Gtk::Window *>(get_root());
+    dialog->choose(*window, [this, is_reset, dialog, item, 
+                             is_default_button](Glib::RefPtr<Gio::AsyncResult> &result) {
+        try {
+            int button = dialog->choose_finish(result);
+            if (button == 1) {
+                auto &cms = getDocument()->getDocumentCMS();
+                auto profile = cms.findSvgColorSpace(is_reset ? "" : item->name);
+                cms.setDocumentColorSpace(profile);
+            }
+        } catch (GtkDialogError const &) {
+        }
+    });
+}
+void DocumentProperties::show_warning(std::string value) {
+    auto message = value + " isn't linked to the document , defaulting to sRGB";
+    _warning_lbl.set_text(message);
+    _warning_box.show();
+    auto [found, path] = get_icc_file();
+    if (found) {
+        _warning_add_btn.show();
+    } else {
+        _warning_add_btn.hide();
     }
 }
-
-void DocumentProperties::removeSelectedProfile(){
-    Glib::ustring name;
-    if(_LinkedProfilesList.get_selection()) {
-        Gtk::TreeModel::iterator i = _LinkedProfilesList.get_selection()->get_selected();
-
-        if(i){
-            name = (*i)[_LinkedProfilesListColumns.nameColumn];
-        } else {
-            return;
+std::pair<bool, std::string> DocumentProperties::get_icc_file()
+{
+    auto txt = _warning_lbl.get_text();
+    std::string icc = txt.substr(0, txt.find("is") - 1);
+    auto &cms_system = Inkscape::Colors::CMS::System::get();
+    for (auto const &profile : cms_system.getOutputProfiles()) {
+        auto clean = profile->getName();
+        sanitizeName(clean);
+        if (clean == icc) {
+            return {true, profile->getPath()};
         }
     }
+    return {false, ""};
+}
+// change to remove from linked profiles , every linked has its own remove button
+void DocumentProperties::removeSelectedProfile(Glib::ustring const &name){ 
     if (auto document = getDocument()) {
-        if (auto colorprofile = document->getDocumentCMS().getColorProfileForSpace(name)) {
-            colorprofile->deleteObject(true, false);
-            DocumentUndo::done(document, RC_("Undo", "Remove linked color profile"), "");
+        auto& cms = document->getDocumentCMS();
+        auto current = cms.getDocumentColorSpace();
+        if (current && current->getName() == name) {
+            cms.setDocumentColorSpace(nullptr);
         }
+        if (auto colorprofile = cms.getColorProfileForSpace(name)) {
+            colorprofile->deleteObject(true, false);
+        }
+        DocumentUndo::done(document, RC_("Undo", "Remove linked color profile"), "");
     }
-
     populate_linked_profiles_box();
-    onColorProfileSelectRow();
 }
 
 bool DocumentProperties::_AvailableProfilesList_separator(Glib::RefPtr<Gtk::TreeModel> const &model,
@@ -752,27 +826,14 @@ bool DocumentProperties::_AvailableProfilesList_separator(Glib::RefPtr<Gtk::Tree
 void DocumentProperties::build_cms()
 {
     Gtk::Label *label_link= Gtk::make_managed<Gtk::Label>("", Gtk::Align::START);
-    label_link->set_markup (_("<b>Linked Color Profiles:</b>"));
+    label_link->set_markup (_("<b>Color Profiles:</b>"));
     auto const label_avail = Gtk::make_managed<Gtk::Label>("", Gtk::Align::START);
     label_avail->set_markup (_("<b>Available Color Profiles:</b>"));
 
-    _unlink_btn.set_tooltip_text(_("Unlink Profile"));
-    docprops_style_button(_unlink_btn, INKSCAPE_ICON("list-remove"));
+    _link_btn.set_tooltip_text(_("Link Profile"));
+    docprops_style_button(_link_btn, INKSCAPE_ICON("list-add"));
 
     int row = 0;
-
-    label_link->set_hexpand();
-    label_link->set_halign(Gtk::Align::START);
-    label_link->set_valign(Gtk::Align::CENTER);
-    _page_cms->table().attach(*label_link, 0, row, 3, 1);
-
-    row++;
-
-    _LinkedProfilesListScroller.set_hexpand();
-    _LinkedProfilesListScroller.set_valign(Gtk::Align::CENTER);
-    _page_cms->table().attach(_LinkedProfilesListScroller, 0, row, 3, 1);
-
-    row++;
 
     auto const spacer = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL);
     spacer->set_size_request(SPACE_SIZE_X, SPACE_SIZE_Y);
@@ -794,37 +855,190 @@ void DocumentProperties::build_cms()
     _AvailableProfilesList.set_valign(Gtk::Align::CENTER);
     _page_cms->table().attach(_AvailableProfilesList, 0, row, 1, 1);
 
-    _unlink_btn.set_halign(Gtk::Align::CENTER);
-    _unlink_btn.set_valign(Gtk::Align::CENTER);
-    _page_cms->table().attach(_unlink_btn, 2, row, 1, 1);
+    _link_btn.set_halign(Gtk::Align::CENTER);
+    _link_btn.set_valign(Gtk::Align::CENTER);
+    _page_cms->table().attach(_link_btn, 2, row, 1, 1);
 
     // Set up the Available Profiles combo box
     _AvailableProfilesListStore = Gtk::ListStore::create(_AvailableProfilesListColumns);
     _AvailableProfilesList.set_model(_AvailableProfilesListStore);
     _AvailableProfilesList.pack_start(_AvailableProfilesListColumns.nameColumn);
     _AvailableProfilesList.set_row_separator_func(sigc::mem_fun(*this, &DocumentProperties::_AvailableProfilesList_separator));
-    _AvailableProfilesList.signal_changed().connect( sigc::mem_fun(*this, &DocumentProperties::linkSelectedProfile) );
+    
+    //# Set up the Linked Profiles grid
 
-    //# Set up the Linked Profiles combo box
-    _LinkedProfilesListStore = Gtk::ListStore::create(_LinkedProfilesListColumns);
-    _LinkedProfilesList.set_model(_LinkedProfilesListStore);
-    _LinkedProfilesList.append_column(_("Profile Name"), _LinkedProfilesListColumns.nameColumn);
-//    _LinkedProfilesList.append_column(_("Color Preview"), _LinkedProfilesListColumns.previewColumn);
-    _LinkedProfilesList.set_headers_visible(false);
-// TODO restore?    _LinkedProfilesList.set_fixed_height_mode(true);
+    row++;
+    
+
+    label_link->set_hexpand();
+    label_link->set_halign(Gtk::Align::START);
+    label_link->set_valign(Gtk::Align::CENTER);
+
+
+    _page_cms->table().attach(*label_link, 0, row, 3, 1);
+
+    row++;
+
+    _warning_box.set_orientation(Gtk::Orientation::HORIZONTAL);
+    auto warning = Gtk::make_managed<Gtk::Image>();
+    warning->set_from_icon_name(INKSCAPE_ICON("warning"));
+    docprops_style_button(_warning_add_btn, INKSCAPE_ICON("entries-linked"));
+    _warning_box.append(*warning);
+    _warning_box.append(_warning_lbl);
+    _warning_box.append(_warning_add_btn);
+    _warning_box.set_spacing(12);
+    _warning_box.set_halign(Gtk::Align::CENTER);
+    _page_cms->table().attach(_warning_box, 0, row, 3, 1);
+    _warning_box.hide();
+    _warning_add_btn.hide();
+    
+    row++;
+
+    _LinkedProfileListView  = Gtk::make_managed<Gtk::ListView>();
+    _LinkedProfileListView->set_hexpand(true);
+    _LinkedProfileListView->set_valign(Gtk::Align::CENTER);
+    _page_cms->table().attach(*_LinkedProfileListView, 0, row, 3, 1);
+
+    _LinkedProfileModel = Gio::ListStore<LinkedProfileItem>::create();
+    _LinkedSelectionModel = Gtk::SingleSelection::create(_LinkedProfileModel);
+    _LinkedProfileFactory = Gtk::SignalListItemFactory::create();
+
+    _LinkedProfileFactory->signal_setup().connect([this](Glib::RefPtr<Gtk::ListItem> const &list_item) {
+        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL,12);
+        box->set_hexpand();
+        box->add_css_class("profile-row");
+
+        auto name_label = Gtk::make_managed<Gtk::Label>();
+        name_label->set_hexpand();
+        name_label->set_margin_start(8);
+        name_label->set_xalign(0);
+        name_label->set_ellipsize(Pango::EllipsizeMode::END);
+        
+        // auto data_label = Gtk::make_managed<Gtk::Label>();
+        auto is_default_button = Gtk::make_managed<Gtk::Button>();
+        docprops_style_button(*is_default_button, INKSCAPE_ICON("file-arrow-right"));
+        is_default_button->get_child()->set_opacity(0.2);
+        
+        auto remove_btn = Gtk::make_managed<Gtk::Button>();
+        remove_btn->set_tooltip_text(_("Unlink Profile"));
+        docprops_style_button(*remove_btn, INKSCAPE_ICON("list-remove"));
+        box->append(*name_label);
+        // box->append(*data_label);
+        box->append(*is_default_button);
+        box->append(*remove_btn);
+        list_item->set_child(*box);
+    });
+
+    _LinkedProfileFactory->signal_bind().connect([this](Glib::RefPtr<Gtk::ListItem> const &list_item) {
+        auto item = std::dynamic_pointer_cast<LinkedProfileItem>(list_item->get_item());
+        if (!item) {
+            return;
+        }
+
+        auto box = dynamic_cast<Gtk::Box *>(list_item->get_child());
+        if (!box) {
+            return;
+        }
+
+        auto name_label = dynamic_cast<Gtk::Label *>(box->get_first_child());
+        // auto data_label = dynamic_cast<Gtk::Label *>(name_label->get_next_sibling());
+        auto is_default_button = dynamic_cast<Gtk::Button *>(name_label->get_next_sibling());
+        auto remove_btn = dynamic_cast<Gtk::Button *>(box->get_last_child());
+
+        if (name_label /*&& data_label*/ && is_default_button && remove_btn) {
+            auto name = item->name;
+            name_label->set_text(name);
+            if (auto img = dynamic_cast<Gtk::Image *>(is_default_button->get_child())) {
+                img->set_from_icon_name(item->is_default ? INKSCAPE_ICON("file") : INKSCAPE_ICON("file-arrow-right"));
+                img->set_opacity(item->is_default ? 1 : 0.2);
+            }
+            // data_label->set_text(item->data_source);
+
+            auto motion = Gtk::EventControllerMotion::create();
+            motion->signal_enter().connect([is_default_button, item](double x, double y) {
+                if (!item->is_default) {
+                    is_default_button->get_child()->set_opacity(1);
+                }
+            });
+
+            motion->signal_leave().connect([is_default_button,item]() {
+                if (!item->is_default)
+                    is_default_button->get_child()->set_opacity(0.2);
+            });
+
+            is_default_button->add_controller(motion);
+
+            is_default_button->signal_clicked().connect([this, is_default_button, item]() {
+                if (!item->is_default) {
+                    confirmation_dialog(false, item, is_default_button);
+                } else {
+                    confirmation_dialog(true, item, is_default_button);
+                }
+            });
+            remove_btn->signal_clicked().connect([this,name](){removeSelectedProfile(name);});
+        }
+    });
+
+    auto keys = Gtk::EventControllerKey::create();
+    keys->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    keys->signal_key_pressed().connect([this](guint key ,guint, Gdk::ModifierType){
+        if (key != GDK_KEY_Left && key != GDK_KEY_Right)
+            return false;
+        
+        auto focused = _LinkedProfileListView->get_root()->get_focus();
+        if(!focused)
+            return false;
+        
+        Gtk::Widget* box = nullptr;
+        if (focused->has_css_class("profile-row"))
+            box = focused;
+        else if (auto p = focused->get_parent(); p&&p->has_css_class("profile-row"))
+            box = p;
+        else if (auto c = focused->get_first_child(); c&&c->has_css_class("profile-row"))
+            box = c;
+        
+        if (!box) return false;
+
+        std::vector<Gtk::Widget*>buttons;
+        for (auto w = box->get_first_child(); w; w = w->get_next_sibling())
+           if (w->get_focusable()) buttons.push_back(w);
+        
+        if(buttons.empty())
+            return false;
+
+        auto n = buttons.size();
+        auto it = std::find(buttons.begin(),buttons.end(),focused);
+        int index;
+        if(it == buttons.end())
+            index = (key == GDK_KEY_Right)?0:n-1;
+        else {
+            index = it - buttons.begin();
+            index = (key == GDK_KEY_Right) ? (index + 1) % n : (index - 1 + n) % n;
+        }
+        buttons[index]->grab_focus();
+        return true;
+
+    },false);
+
+    _LinkedProfileListView->add_controller(keys);
+    _LinkedProfileListView->set_model(_LinkedSelectionModel);
+    _LinkedProfileListView->set_factory(_LinkedProfileFactory);
 
     populate_linked_profiles_box();
 
-    _LinkedProfilesListScroller.set_child(_LinkedProfilesList);
-    _LinkedProfilesListScroller.set_has_frame(true);
-    _LinkedProfilesListScroller.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::ALWAYS);
-    _LinkedProfilesListScroller.set_size_request(-1, 90);
 
-    _unlink_btn.signal_clicked().connect(sigc::mem_fun(*this, &DocumentProperties::removeSelectedProfile));
-
-    _LinkedProfilesList.get_selection()->signal_changed().connect( sigc::mem_fun(*this, &DocumentProperties::onColorProfileSelectRow) );
-
-    connect_remove_popup_menu(_LinkedProfilesList, _popoverbin, sigc::mem_fun(*this, &DocumentProperties::removeSelectedProfile));
+    _link_btn.signal_clicked().connect(sigc::mem_fun(*this, &DocumentProperties::linkSelectedProfile));
+    _warning_add_btn.signal_clicked().connect([this]() {
+        if (auto document = getDocument()) {
+            auto [found , file] = get_icc_file();
+            if (!found) return;
+            document->getDocumentCMS().attachProfileToDoc(file, ColorProfileStorage::HREF_DATA,
+                                                          Colors::RenderingIntent::AUTO);
+            DocumentUndo::done(document, RC_("Undo", "Link Color Profile"), "");
+            populate_linked_profiles_box();
+            _warning_box.hide();
+        }
+    });
 }
 
 void DocumentProperties::build_scripting()
@@ -1513,6 +1727,58 @@ void DocumentProperties::update_widgets()
     _wr.setUpdating (false);
 }
 
+void DocumentProperties::update_current_icc() 
+{
+    auto document = getDocument();
+    if (!document) return;
+
+    SPCSSAttr *css = sp_repr_css_attr(document->getRoot()->getRepr(), "style");
+    char const *value = sp_repr_css_property(css, "color-interpolation", nullptr);
+   
+    auto& cms = document->getDocumentCMS();
+    auto space = cms.getDocumentColorSpace();
+    if (!space) return;
+    auto name = space->getName();
+    
+    auto [index, current_active_item] = get_def_list_item();
+    if (current_active_item) {
+        current_active_item->is_default = false;
+        auto new_item = LinkedProfileItem::create(current_active_item->name, current_active_item->data_source,
+                                                  current_active_item->is_default);
+        _LinkedProfileModel->splice(index, 1, {new_item});
+    }
+
+    if (name == _CurrentSelectedIcc || _CurrentSelectedIcc == "RGB")
+        return;
+    // search linkedprofile list , if there activate it , not there add it then activate it
+    for (auto i =0; i< _LinkedProfileModel->get_n_items();i++){
+        auto item = _LinkedProfileModel->get_item(i);
+        if(!item){ 
+            continue;
+        }
+        auto LPitem = std::dynamic_pointer_cast<LinkedProfileItem>(item);
+        if(!LPitem) {
+            continue;
+        }
+        if (LPitem->name == name) {
+            auto new_item = LinkedProfileItem::create(LPitem->name, LPitem->data_source, true);
+            _LinkedProfileModel->splice(i, 1, {new_item});
+            return;
+        }
+    }
+
+    auto not_in_list = cms.ensureColorSpaceIsInstalled(space);
+    if ("RGB" != not_in_list->getName()) {
+        auto new_item = LinkedProfileItem::create(not_in_list->getName(), "", true);
+        _LinkedProfileModel->splice(0, 0, {new_item});
+        return;
+    }
+
+    if (value && name != value) {
+        show_warning(value);
+    }
+}
+
 //--------------------------------------------------------------------
 
 void DocumentProperties::on_response (int id)
@@ -1573,9 +1839,10 @@ void DocumentProperties::WatchConnection::notifyChildRemoved(XML::Node&, XML::No
     _dialog->remove_grid_widget(child);
 }
 
-void DocumentProperties::WatchConnection::notifyAttributeChanged(XML::Node&, GQuark, Util::ptr_shared, Util::ptr_shared)
+void DocumentProperties::WatchConnection::notifyAttributeChanged(XML::Node&, GQuark, Util::ptr_shared, Util::ptr_shared new_value)
 {
     _dialog->update_widgets();
+    Glib::signal_idle().connect_once([d = _dialog] { d->update_current_icc(); });
 }
 
 void DocumentProperties::documentReplaced()
