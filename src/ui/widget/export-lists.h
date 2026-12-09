@@ -87,6 +87,7 @@ public:
     void setup();
     void append_row();
     void delete_row(Gtk::Widget *widget);
+    void toggle_delete_btn();
     std::string get_suffix(int row);
     Inkscape::Extension::Output *getExtension(int row);
     void removeExtension(std::string &filename);

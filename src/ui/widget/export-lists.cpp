@@ -230,6 +230,7 @@ void ExportList::append_row()
     delete_btn->signal_clicked().connect(sigc::bind(sigc::mem_fun(*this, &ExportList::delete_row), delete_btn));
 
     _num_rows++;
+    toggle_delete_btn(); // should be called after changing _num_rows
 }
 
 void ExportList::delete_row(Gtk::Widget *widget)
@@ -244,11 +245,14 @@ void ExportList::delete_row(Gtk::Widget *widget)
     query_child(*widget, ignore, row, ignore, ignore);
     remove_row(row);
     _num_rows--;
-    if (_num_rows <= 1) {
-        auto const d_button_0 = this->get_child_at(_delete_col, 1);
-        if (d_button_0) {
-            d_button_0->set_visible(false);
-        }
+    toggle_delete_btn();
+}
+
+void ExportList::toggle_delete_btn()
+{
+    auto const d_button_0 = this->get_child_at(_delete_col, 1);
+    if (d_button_0) {
+        d_button_0->set_sensitive(_num_rows > 1);
     }
 }
 
