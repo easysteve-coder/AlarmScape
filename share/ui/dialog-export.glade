@@ -8,14 +8,14 @@
     <property name="homogeneous">True</property>
     <child>
       <object class="GtkNotebook" id="export-notebook">
-        <property name="margin-start">4</property>
-        <property name="margin-end">4</property>
-        <property name="margin-bottom">5</property>
         <property name="show-border">False</property>
         <child>
           <object class="GtkNotebookPage">
             <property name="child">
               <object class="GtkOverlay">
+                <property name="margin-start">4</property>
+                <property name="margin-end">4</property>
+                <property name="margin-bottom">5</property>
                 <property name="child">
                   <object class="GtkBox" id="single-image">
                     <property name="sensitive">False</property>
@@ -604,6 +604,7 @@
             </property>
             <property name="tab">
               <object class="GtkBox">
+                <property name="spacing">4</property>
                 <child>
                   <object class="GtkImage" id="single_image_icon">
                     <property name="valign">center</property>
@@ -907,6 +908,7 @@
             </property>
             <property name="tab">
               <object class="GtkBox">
+                <property name="spacing">4</property>
                 <child>
                   <object class="GtkImage" id="batch_export_icon">
                     <property name="valign">center</property>
